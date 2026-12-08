@@ -4,6 +4,7 @@
 Controls:
     Esc / q       quit
     t / tap       toggle 12/24-hour time
+    n / 2x tap    toggle night mode (dimmed)
     s             toggle seconds
 """
 
@@ -26,6 +27,10 @@ TIME_COLOR = (255, 255, 255)
 DATE_COLOR = (255, 238, 245)
 SHADOW_COLOR = (60, 20, 50)
 SHADOW_ALPHA = 110
+# Night mode lays black over the whole frame; 200/255 leaves ~20% brightness.
+NIGHT_DIM_ALPHA = 200
+# Two taps closer together than this count as a double-tap.
+DOUBLE_TAP_SECONDS = 0.35
 
 
 def parse_args():
@@ -72,7 +77,11 @@ class Clock:
         self.screen = screen
         self.h24 = h24
         self.seconds = seconds
+        self.night = False
         self.background = make_gradient(screen.get_size())
+        self.night_overlay = pygame.Surface(screen.get_size())
+        self.night_overlay.fill((0, 0, 0))
+        self.night_overlay.set_alpha(NIGHT_DIM_ALPHA)
         self.build_fonts()
 
     def time_format(self):
@@ -94,6 +103,9 @@ class Clock:
     def toggle_24h(self):
         self.h24 = not self.h24
         self.build_fonts()
+
+    def toggle_night(self):
+        self.night = not self.night
 
     def toggle_seconds(self):
         self.seconds = not self.seconds
@@ -132,6 +144,9 @@ class Clock:
         date_rect = date_surf.get_rect(center=(w // 2, int(h * 0.78)))
         self.blit_shadowed(self.date_font, date_str, date_surf, date_rect)
 
+        if self.night:
+            self.screen.blit(self.night_overlay, (0, 0))
+
         pygame.display.flip()
 
 
@@ -155,6 +170,9 @@ def main():
     clock = Clock(screen, h24=args.h24, seconds=not args.no_seconds)
 
     last_drawn = None
+    # Time of a tap that may still turn into a double-tap. A single tap only
+    # toggles 12/24h once the double-tap window has passed without a second.
+    pending_tap = None
     running = True
     while running:
         for event in pygame.event.get():
@@ -169,9 +187,25 @@ def main():
                 elif event.key == pygame.K_s:
                     clock.toggle_seconds()
                     last_drawn = None
-            elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.FINGERDOWN):
-                clock.toggle_24h()
-                last_drawn = None
+                elif event.key == pygame.K_n:
+                    clock.toggle_night()
+                    last_drawn = None
+            elif event.type == pygame.FINGERDOWN or (
+                    # SDL also sends a mouse click for every touch; skip those
+                    # so one tap isn't counted twice.
+                    event.type == pygame.MOUSEBUTTONDOWN and not getattr(event, "touch", False)):
+                t = time.monotonic()
+                if pending_tap is not None and t - pending_tap <= DOUBLE_TAP_SECONDS:
+                    pending_tap = None
+                    clock.toggle_night()
+                    last_drawn = None
+                else:
+                    pending_tap = t
+
+        if pending_tap is not None and time.monotonic() - pending_tap > DOUBLE_TAP_SECONDS:
+            pending_tap = None
+            clock.toggle_24h()
+            last_drawn = None
 
         now = datetime.now()
         stamp = now.replace(microsecond=0)
