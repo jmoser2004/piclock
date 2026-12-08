@@ -23,8 +23,8 @@ BG_STOPS = [
     "7541c3", "6a44c2", "6047c3", "574cc6", "4d51c8", "4456cb", "3b5acd", "335dce",
 ]
 
-# Colour schemes. "day" is the bright gradient; "night" is a separate dark
-# palette with dim, warm text that won't light up a bedroom.
+# Colour schemes. "day" is the bright gradient; "night" is plain black with
+# dim text that won't light up a bedroom.
 THEMES = {
     "day": {
         "bg": BG_STOPS,
@@ -34,12 +34,13 @@ THEMES = {
         "shadow_alpha": 110,
     },
     "night": {
-        # Same orange -> violet -> blue journey, but deep and desaturated.
-        "bg": ["2a120c", "2a0f18", "240c22", "1a0c2a", "120f2c", "0c1228"],
-        "time": (200, 120, 100),
-        "date": (140, 90, 95),
+        # Plain black background with dark, faintly red-tinted grey text.
+        "bg": ["000000", "000000"],
+        "time": (88, 70, 70),
+        "date": (66, 54, 54),
+        # A shadow can't show on black, so it's switched off.
         "shadow": (0, 0, 0),
-        "shadow_alpha": 140,
+        "shadow_alpha": 0,
     },
 }
 # Two taps closer together than this count as a double-tap.
