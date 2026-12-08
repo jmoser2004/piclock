@@ -4,7 +4,7 @@
 Controls:
     Esc / q       quit
     t / tap       toggle 12/24-hour time
-    n / 2x tap    toggle night mode (dimmed)
+    n / 2x tap    toggle night colour scheme
     s             toggle seconds
 """
 
@@ -22,13 +22,26 @@ BG_STOPS = [
     "dd39b8", "d639bc", "cd39c0", "c239c5", "b43bc7", "a43cc8", "933ec7", "843fc5",
     "7541c3", "6a44c2", "6047c3", "574cc6", "4d51c8", "4456cb", "3b5acd", "335dce",
 ]
-TIME_COLOR = (255, 255, 255)
-# The old grey date text was unreadable on the bright gradient.
-DATE_COLOR = (255, 238, 245)
-SHADOW_COLOR = (60, 20, 50)
-SHADOW_ALPHA = 110
-# Night mode lays black over the whole frame; 200/255 leaves ~20% brightness.
-NIGHT_DIM_ALPHA = 200
+
+# Colour schemes. "day" is the bright gradient; "night" is a separate dark
+# palette with dim, warm text that won't light up a bedroom.
+THEMES = {
+    "day": {
+        "bg": BG_STOPS,
+        "time": (255, 255, 255),
+        "date": (255, 238, 245),
+        "shadow": (60, 20, 50),
+        "shadow_alpha": 110,
+    },
+    "night": {
+        # Same orange -> violet -> blue journey, but deep and desaturated.
+        "bg": ["2a120c", "2a0f18", "240c22", "1a0c2a", "120f2c", "0c1228"],
+        "time": (200, 120, 100),
+        "date": (140, 90, 95),
+        "shadow": (0, 0, 0),
+        "shadow_alpha": 140,
+    },
+}
 # Two taps closer together than this count as a double-tap.
 DOUBLE_TAP_SECONDS = 0.35
 
@@ -78,10 +91,8 @@ class Clock:
         self.h24 = h24
         self.seconds = seconds
         self.night = False
-        self.background = make_gradient(screen.get_size())
-        self.night_overlay = pygame.Surface(screen.get_size())
-        self.night_overlay.fill((0, 0, 0))
-        self.night_overlay.set_alpha(NIGHT_DIM_ALPHA)
+        self.backgrounds = {name: make_gradient(screen.get_size(), theme["bg"])
+                            for name, theme in THEMES.items()}
         self.build_fonts()
 
     def time_format(self):
@@ -104,6 +115,10 @@ class Clock:
         self.h24 = not self.h24
         self.build_fonts()
 
+    @property
+    def theme(self):
+        return THEMES["night" if self.night else "day"]
+
     def toggle_night(self):
         self.night = not self.night
 
@@ -113,20 +128,20 @@ class Clock:
 
     def blit_shadowed(self, font, text, surf, rect):
         """Blit `surf` at `rect` over a soft drop shadow scaled to the font size."""
-        shadow = font.render(text, True, SHADOW_COLOR)
-        shadow.set_alpha(SHADOW_ALPHA)
+        shadow = font.render(text, True, self.theme["shadow"])
+        shadow.set_alpha(self.theme["shadow_alpha"])
         offset = max(1, font.get_height() // 18)
         self.screen.blit(shadow, rect.move(offset, offset))
         self.screen.blit(surf, rect)
 
     def draw(self, now):
-        self.screen.blit(self.background, (0, 0))
+        self.screen.blit(self.backgrounds["night" if self.night else "day"], (0, 0))
         w, h = self.screen.get_size()
 
         time_str = now.strftime(self.time_format())
         if not self.h24:
             time_str = time_str.lstrip("0")
-        time_surf = self.time_font.render(time_str, True, TIME_COLOR)
+        time_surf = self.time_font.render(time_str, True, self.theme["time"])
         time_rect = time_surf.get_rect(center=(w // 2, int(h * 0.42)))
         if not self.h24:
             # Shift left so time + AM/PM is centred as a group.
@@ -135,17 +150,14 @@ class Clock:
 
         if not self.h24:
             ampm_str = now.strftime("%p")
-            ampm = self.ampm_font.render(ampm_str, True, DATE_COLOR)
+            ampm = self.ampm_font.render(ampm_str, True, self.theme["date"])
             self.blit_shadowed(self.ampm_font, ampm_str, ampm, ampm.get_rect(
                 bottomleft=(time_rect.right + 8, time_rect.bottom - time_rect.height // 6)))
 
         date_str = now.strftime("%A, %B ") + str(now.day) + now.strftime(", %Y")
-        date_surf = self.date_font.render(date_str, True, DATE_COLOR)
+        date_surf = self.date_font.render(date_str, True, self.theme["date"])
         date_rect = date_surf.get_rect(center=(w // 2, int(h * 0.78)))
         self.blit_shadowed(self.date_font, date_str, date_surf, date_rect)
-
-        if self.night:
-            self.screen.blit(self.night_overlay, (0, 0))
 
         pygame.display.flip()
 

@@ -31,7 +31,7 @@ SDL_VIDEODRIVER=kmsdrm python3 piclock.py
 |------------|------------------------|
 | Esc / q    | Quit                   |
 | t / tap    | Toggle 12/24-hour time |
-| n / double-tap | Toggle night mode (dimmed) |
+| n / double-tap | Toggle night colour scheme |
 | s          | Toggle seconds         |
 
 ## Start on boot (systemd)
