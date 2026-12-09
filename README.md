@@ -28,13 +28,15 @@ SDL_VIDEODRIVER=kmsdrm python3 piclock.py
 ## Controls
 
 Double-tap the screen to open the settings menu. A single tap does nothing.
-The menu has:
+The menu floats over the dimmed clock and has:
 
 - a **24-hour clock** switch
-- a **colour scheme** picker with a preview of each theme (Sunset, Ocean, Forest, Mono, Night)
+- a **colour scheme** picker: swipe the row of theme previews sideways
+  (Night, Sunset, Ocean, Forest, Mono) and tap one to use it
 - a **Turn screen off** button that turns the whole screen black. Double-tap to wake it.
 
-Tap **Done** to close the menu. It also closes on its own after 30 seconds without a tap.
+Close the menu with the round red **×** button or by double-tapping outside
+it. It also closes on its own after 30 seconds without a tap.
 
 | Key        | Action                 |
 |------------|------------------------|

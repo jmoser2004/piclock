@@ -2,7 +2,8 @@
 """PiClock - a simple fullscreen pygame clock for the Raspberry Pi.
 
 Controls:
-    double-tap    open the settings menu (single taps do nothing)
+    double-tap    open the settings menu (single taps do nothing);
+                  double-tap outside the menu to close it
     Esc / q       quit (Esc closes the menu when it's open)
     m             open/close the settings menu
     t             toggle 12/24-hour time
@@ -31,10 +32,20 @@ BG_STOPS = [
     "7541c3", "6a44c2", "6047c3", "574cc6", "4d51c8", "4456cb", "3b5acd", "335dce",
 ]
 
-# Colour schemes, in the order they appear in the menu. "bg" stops run
-# bottom to top. "night" is plain black with dim text that won't light up a
-# bedroom.
+# Colour schemes, in the order they appear in the menu (night first). "bg"
+# stops run bottom to top. "night" is plain black with dim text that won't
+# light up a bedroom.
 THEMES = {
+    "night": {
+        "label": "Night",
+        # Plain black background with dark, faintly red-tinted grey text.
+        "bg": ["000000", "000000"],
+        "time": (88, 70, 70),
+        "date": (66, 54, 54),
+        # A shadow can't show on black, so it's switched off.
+        "shadow": (0, 0, 0),
+        "shadow_alpha": 0,
+    },
     "sunset": {
         "label": "Sunset",
         "bg": BG_STOPS,
@@ -66,16 +77,6 @@ THEMES = {
         "date": (165, 165, 170),
         "shadow": (0, 0, 0),
         "shadow_alpha": 140,
-    },
-    "night": {
-        "label": "Night",
-        # Plain black background with dark, faintly red-tinted grey text.
-        "bg": ["000000", "000000"],
-        "time": (88, 70, 70),
-        "date": (66, 54, 54),
-        # A shadow can't show on black, so it's switched off.
-        "shadow": (0, 0, 0),
-        "shadow_alpha": 0,
     },
 }
 DEFAULT_THEME = "sunset"
@@ -233,6 +234,7 @@ class Clock:
         blit_shadowed(self.screen, self.theme, font, text, surf, rect)
 
     def draw(self, now):
+        """Render the clock to the screen (the caller flips the display)."""
         self.screen.blit(self.background(), (0, 0))
         w, h = self.screen.get_size()
 
@@ -257,105 +259,169 @@ class Clock:
         date_rect = date_surf.get_rect(center=(w // 2, int(h * 0.78)))
         self.blit_shadowed(self.date_font, date_str, date_surf, date_rect)
 
-        pygame.display.flip()
-
 
 class Menu:
-    """Fullscreen settings menu with big touch targets."""
+    """Settings panel floating over the (dimmed) clock, with big touch targets."""
 
-    BG = (16, 16, 22)
-    PANEL = (38, 38, 48)
+    PANEL_BG = (24, 24, 32)
+    PANEL_EDGE = (70, 70, 88)
+    ROW = (42, 42, 54)
     TEXT = (235, 235, 240)
     MUTED = (140, 140, 155)
     ACCENT = (255, 165, 80)
     SWITCH_OFF = (80, 80, 95)
+    CLOSE = (215, 55, 60)
     OFF_BUTTON = (70, 30, 36)
+    # How many theme cards are visible at once; the fraction leaves part of
+    # the next card peeking in so it's obvious the row scrolls.
+    CARDS_VISIBLE = 3.35
 
     def __init__(self, screen):
         self.screen = screen
         w, h = screen.get_size()
-        m = int(min(w, h) * 0.05)  # outer margin
-        gap = int(h * 0.03)
-        inner_w = w - 2 * m
+        self.panel = pygame.Rect(0, 0, int(w * 0.84), int(h * 0.86))
+        self.panel.center = (w // 2, h // 2)
+        pw, ph = self.panel.size
+        pad = int(min(pw, ph) * 0.05)
+        gap = int(ph * 0.03)
+        inner_w = pw - 2 * pad
+        x = self.panel.x + pad
+        y = self.panel.y + pad
         self.radius = max(6, h // 40)
-        y = m
 
-        # Header: title on the left, Done button on the right.
-        header_h = int(h * 0.12)
+        # Clock behind the panel, dimmed. Rebuilt when the time or a setting changes.
+        self.backdrop = pygame.Surface((w, h))
+        self.backdrop_key = None
+        self.dim = pygame.Surface((w, h))
+        self.dim.set_alpha(175)
+
+        # Header: title on the left, round red close button on the right.
+        header_h = int(ph * 0.13)
         self.title_font = fit_font("Settings", inner_w // 2, header_h)
-        self.title_pos = (m, y + header_h // 2)
-        done_w = max(int(w * 0.2), header_h * 2)
-        self.done_rect = pygame.Rect(w - m - done_w, y, done_w, header_h)
+        self.title_pos = (x, y + header_h // 2)
+        self.close_r = int(header_h * 0.45)
+        self.close_center = (self.panel.right - pad - self.close_r, y + header_h // 2)
+        # Generous hit box around the button so it's easy to tap.
+        self.close_rect = pygame.Rect(0, 0, self.close_r * 3, self.close_r * 3)
+        self.close_rect.center = self.close_center
         y += header_h + gap
 
         # 24-hour clock row (the whole row is tappable).
-        row_h = int(h * 0.14)
+        row_h = int(ph * 0.15)
         self.body_font = fit_font("Turn screen off", inner_w // 2, int(row_h * 0.45))
-        self.h24_rect = pygame.Rect(m, y, inner_w, row_h)
+        self.h24_rect = pygame.Rect(x, y, inner_w, row_h)
         y += row_h + gap
 
         # Colour scheme section label.
-        label_h = int(h * 0.06)
+        label_h = int(ph * 0.065)
         self.label_font = pygame.font.Font(None, label_h)
-        self.scheme_label_pos = (m, y)
+        self.scheme_label_pos = (x, y)
         y += label_h
 
-        # Theme preview cards fill the space left above the screen-off button.
-        off_h = int(h * 0.13)
-        cards_h = h - m - off_h - gap - y
-        n = len(THEMES)
-        card_gap = max(4, gap // 2)
-        card_w = (inner_w - card_gap * (n - 1)) // n
+        # Side-scrolling row of theme cards, filling the space above the
+        # screen-off button.
+        off_h = int(ph * 0.14)
+        cards_h = self.panel.bottom - pad - off_h - gap - y
+        self.carousel = pygame.Rect(x, y, inner_w, cards_h)
+        self.card_gap = max(4, gap // 2)
+        visible_gaps = int(self.CARDS_VISIBLE)
+        card_w = int((inner_w - self.card_gap * visible_gaps) / self.CARDS_VISIBLE)
         name_h = int(cards_h * 0.24)
         preview_h = cards_h - name_h
         longest = max((t["label"] for t in THEMES.values()), key=len)
         name_font = fit_font(longest, int(card_w * 0.85), int(name_h * 0.7))
         sample_font = fit_font("12:34", int(card_w * 0.8), int(preview_h * 0.55))
-        self.cards = []
+        self.cards = []  # (theme name, x offset within the row, surface)
         for i, (name, theme) in enumerate(THEMES.items()):
-            rect = pygame.Rect(m + i * (card_w + card_gap), y, card_w, cards_h)
-            card = pygame.Surface(rect.size)
-            card.fill(self.PANEL)
+            card = pygame.Surface((card_w, cards_h))
+            card.fill(self.ROW)
             card.blit(make_gradient((card_w, preview_h), theme["bg"]), (0, 0))
             sample = sample_font.render("12:34", True, theme["time"])
             blit_shadowed(card, theme, sample_font, "12:34", sample,
                           sample.get_rect(center=(card_w // 2, preview_h // 2)))
             label = name_font.render(theme["label"], True, self.TEXT)
             card.blit(label, label.get_rect(center=(card_w // 2, preview_h + name_h // 2)))
-            self.cards.append((name, rect, card))
+            self.cards.append((name, i * (card_w + self.card_gap), card))
+        self.card_w = card_w
+        content_w = len(self.cards) * card_w + (len(self.cards) - 1) * self.card_gap
+        self.max_scroll = max(0, content_w - inner_w)
+        self.scroll = 0
+        # A press that moves further than this sideways is a drag, not a tap.
+        self.drag_threshold = max(8, w // 80)
+        # Soft fades at the row's edges when there's more to scroll to.
+        fade_w = max(8, card_w // 5)
+        self.fade_left = pygame.Surface((fade_w, cards_h), pygame.SRCALPHA)
+        for i in range(fade_w):
+            alpha = round(255 * (1 - i / fade_w))
+            pygame.draw.line(self.fade_left, (*self.PANEL_BG, alpha), (i, 0), (i, cards_h))
+        self.fade_right = pygame.transform.flip(self.fade_left, True, False)
         y += cards_h + gap
 
-        self.off_rect = pygame.Rect(m, y, inner_w, off_h)
+        self.off_rect = pygame.Rect(x, y, inner_w, off_h)
+
+    def set_scroll(self, value):
+        self.scroll = max(0, min(self.max_scroll, int(value)))
+
+    def scroll_by(self, dx):
+        self.set_scroll(self.scroll + dx)
+
+    def reveal(self, theme_name):
+        """Scroll just far enough that `theme_name`'s card is fully visible."""
+        for name, offset, _ in self.cards:
+            if name == theme_name:
+                if offset < self.scroll:
+                    self.set_scroll(offset)
+                elif offset + self.card_w > self.scroll + self.carousel.width:
+                    self.set_scroll(offset + self.card_w - self.carousel.width)
+
+    def card_rect(self, offset):
+        return pygame.Rect(self.carousel.x + offset - self.scroll, self.carousel.y,
+                           self.card_w, self.carousel.height)
 
     def hit(self, pos):
         """Return the action for a tap at `pos`, or None."""
-        if self.done_rect.collidepoint(pos):
+        if self.close_rect.collidepoint(pos):
             return ("close",)
         if self.h24_rect.collidepoint(pos):
             return ("h24",)
         if self.off_rect.collidepoint(pos):
             return ("off",)
-        for name, rect, _ in self.cards:
-            if rect.collidepoint(pos):
-                return ("theme", name)
+        if self.carousel.collidepoint(pos):
+            for name, offset, _ in self.cards:
+                if self.card_rect(offset).collidepoint(pos):
+                    return ("theme", name)
         return None
 
     def draw_text(self, font, text, color, **where):
         surf = font.render(text, True, color)
         self.screen.blit(surf, surf.get_rect(**where))
 
-    def draw(self, clock):
+    def draw(self, clock, now):
         s = self.screen
-        s.fill(self.BG)
+        stamp = now.replace(microsecond=0)
+        key = (stamp, tuple(sorted(clock.settings().items())))
+        if key != self.backdrop_key:
+            clock.draw(now)
+            self.backdrop.blit(s, (0, 0))
+            self.backdrop.blit(self.dim, (0, 0))
+            self.backdrop_key = key
+        s.blit(self.backdrop, (0, 0))
+
+        pygame.draw.rect(s, self.PANEL_BG, self.panel, border_radius=self.radius * 2)
+        pygame.draw.rect(s, self.PANEL_EDGE, self.panel, 1, border_radius=self.radius * 2)
 
         self.draw_text(self.title_font, "Settings", self.TEXT, midleft=self.title_pos)
-        pygame.draw.rect(s, self.PANEL, self.done_rect, border_radius=self.radius)
-        self.draw_text(self.body_font, "Done", self.TEXT, center=self.done_rect.center)
+        pygame.draw.circle(s, self.CLOSE, self.close_center, self.close_r)
+        arm = int(self.close_r * 0.42)
+        cx, cy = self.close_center
+        thick = max(2, self.close_r // 5)
+        pygame.draw.line(s, self.TEXT, (cx - arm, cy - arm), (cx + arm, cy + arm), thick)
+        pygame.draw.line(s, self.TEXT, (cx - arm, cy + arm), (cx + arm, cy - arm), thick)
 
         # 24-hour row with a toggle switch on the right.
         r = self.h24_rect
         pad = r.height // 4
-        pygame.draw.rect(s, self.PANEL, r, border_radius=self.radius)
+        pygame.draw.rect(s, self.ROW, r, border_radius=self.radius)
         self.draw_text(self.body_font, "24-hour clock", self.TEXT,
                        midleft=(r.x + pad, r.centery))
         sw_h = r.height // 2
@@ -369,27 +435,203 @@ class Menu:
 
         self.draw_text(self.label_font, "Colour scheme", self.MUTED,
                        topleft=self.scheme_label_pos)
-        for name, rect, card in self.cards:
+        s.set_clip(self.carousel)
+        for name, offset, card in self.cards:
+            rect = self.card_rect(offset)
+            if not rect.colliderect(self.carousel):
+                continue
             s.blit(card, rect)
             if name == clock.theme_name:
-                border = max(3, rect.width // 40)
-                pygame.draw.rect(s, self.ACCENT, rect.inflate(border * 2, border * 2), border)
+                pygame.draw.rect(s, self.ACCENT, rect, max(3, rect.width // 35))
             else:
                 pygame.draw.rect(s, self.SWITCH_OFF, rect, 1)
+        if self.scroll > 0:
+            s.blit(self.fade_left, self.carousel.topleft)
+        if self.scroll < self.max_scroll:
+            s.blit(self.fade_right, self.fade_right.get_rect(topright=self.carousel.topright))
+        s.set_clip(None)
 
         pygame.draw.rect(s, self.OFF_BUTTON, self.off_rect, border_radius=self.radius)
         self.draw_text(self.body_font, "Turn screen off", self.TEXT,
                        center=self.off_rect.center)
 
-        pygame.display.flip()
 
+def pointer_event(event, screen):
+    """Turn a touch or left-mouse event into ("down"|"move"|"up", pointer id, (x, y)).
 
-def tap_position(event, screen):
-    """Screen pixel position of a FINGERDOWN or MOUSEBUTTONDOWN event."""
-    if event.type == pygame.FINGERDOWN:
+    Returns None for anything else, including the mouse events SDL makes up
+    for each touch (otherwise one tap would count twice).
+    """
+    finger_kinds = {pygame.FINGERDOWN: "down", pygame.FINGERMOTION: "move",
+                    pygame.FINGERUP: "up"}
+    mouse_kinds = {pygame.MOUSEBUTTONDOWN: "down", pygame.MOUSEMOTION: "move",
+                   pygame.MOUSEBUTTONUP: "up"}
+    if event.type in finger_kinds:
         w, h = screen.get_size()
-        return int(event.x * w), int(event.y * h)
-    return event.pos
+        return (finger_kinds[event.type], ("finger", event.finger_id),
+                (int(event.x * w), int(event.y * h)))
+    if event.type in mouse_kinds and not getattr(event, "touch", False):
+        if event.type != pygame.MOUSEMOTION and event.button != 1:
+            return None
+        return mouse_kinds[event.type], ("mouse",), event.pos
+    return None
+
+
+class App:
+    def __init__(self, screen, clock, settings_path):
+        self.screen = screen
+        self.clock = clock
+        self.menu = Menu(screen)
+        self.settings_path = settings_path
+        self.last_saved = clock.settings()
+        self.mode = "clock"  # "clock", "menu" or "off" (whole screen black)
+        self.dirty = True    # force a redraw on the next pass
+        self.last_drawn = None
+        # Time of the previous tap, for spotting double-taps.
+        self.last_tap = None
+        # The finger/mouse currently pressed in the menu, if any.
+        self.press = None
+        self.last_menu_activity = 0.0
+        self.running = True
+
+    def set_mode(self, mode):
+        self.mode = mode
+        self.last_tap = None
+        self.press = None
+        self.dirty = True
+        if mode == "menu":
+            self.last_menu_activity = time.monotonic()
+            self.menu.reveal(self.clock.theme_name)
+
+    def is_double_tap(self, t):
+        """Record a tap at time `t`; True if it completes a double-tap."""
+        if self.last_tap is not None and t - self.last_tap <= DOUBLE_TAP_SECONDS:
+            self.last_tap = None
+            return True
+        self.last_tap = t
+        return False
+
+    def handle_key(self, key):
+        if key == pygame.K_q:
+            self.running = False
+        elif key == pygame.K_ESCAPE:
+            if self.mode == "clock":
+                self.running = False
+            else:
+                self.set_mode("clock")
+        elif self.mode == "off":
+            self.set_mode("clock")  # any other key wakes the screen
+        elif key == pygame.K_m:
+            self.set_mode("clock" if self.mode == "menu" else "menu")
+        elif key == pygame.K_o:
+            self.set_mode("off")
+        elif key == pygame.K_t:
+            self.clock.toggle_24h()
+        elif key == pygame.K_s:
+            self.clock.toggle_seconds()
+        elif key == pygame.K_n:
+            self.clock.toggle_night()
+        self.dirty = True
+
+    def handle_pointer(self, kind, pid, pos):
+        t = time.monotonic()
+        if self.mode != "menu":
+            # On the clock or the blank screen, only double-taps do anything:
+            # they open the menu or wake the screen respectively.
+            if kind == "down" and self.is_double_tap(t):
+                self.set_mode("menu" if self.mode == "clock" else "clock")
+            return
+
+        self.last_menu_activity = t
+        menu = self.menu
+        if kind == "down":
+            if not menu.panel.collidepoint(pos):
+                # Double-tapping outside the panel closes the menu.
+                if self.is_double_tap(t):
+                    self.set_mode("clock")
+            elif self.press is None:
+                self.press = {"id": pid, "pos": pos, "scroll": menu.scroll, "drag": False,
+                              "in_carousel": menu.carousel.collidepoint(pos)}
+            return
+
+        press = self.press
+        if press is None or pid != press["id"]:
+            return
+        if kind == "move":
+            dx = pos[0] - press["pos"][0]
+            if press["in_carousel"] and (press["drag"] or abs(dx) > menu.drag_threshold):
+                press["drag"] = True
+                menu.set_scroll(press["scroll"] - dx)
+                self.dirty = True
+        elif kind == "up":
+            self.press = None
+            # A tap acts on release, and only if it wasn't a drag and the
+            # finger is still on the thing it pressed.
+            if press["drag"]:
+                return
+            action = menu.hit(press["pos"])
+            if action is None or action != menu.hit(pos):
+                return
+            if action[0] == "close":
+                self.set_mode("clock")
+            elif action[0] == "h24":
+                self.clock.toggle_24h()
+            elif action[0] == "theme":
+                self.clock.set_theme(action[1])
+                menu.reveal(action[1])
+            elif action[0] == "off":
+                self.set_mode("off")
+            self.dirty = True
+
+    def handle(self, event):
+        if event.type == pygame.QUIT:
+            self.running = False
+        elif event.type == pygame.KEYDOWN:
+            self.handle_key(event.key)
+        elif event.type == pygame.MOUSEWHEEL and self.mode == "menu":
+            self.menu.scroll_by((event.x - event.y) * self.menu.card_w // 3)
+            self.last_menu_activity = time.monotonic()
+            self.dirty = True
+        else:
+            p = pointer_event(event, self.screen)
+            if p is not None:
+                self.handle_pointer(*p)
+
+    def update(self):
+        if (self.mode == "menu" and self.press is None
+                and time.monotonic() - self.last_menu_activity > MENU_TIMEOUT_SECONDS):
+            self.set_mode("clock")
+
+        now = datetime.now()
+        stamp = now.replace(microsecond=0)
+        if self.mode == "off":
+            if self.dirty:
+                self.screen.fill((0, 0, 0))
+                pygame.display.flip()
+        elif self.dirty or stamp != self.last_drawn:
+            # The clock keeps ticking behind the menu, so redraw both modes
+            # each second.
+            if self.mode == "menu":
+                self.menu.draw(self.clock, now)
+            else:
+                self.clock.draw(now)
+            pygame.display.flip()
+            self.last_drawn = stamp
+        self.dirty = False
+
+        # Save only when something actually changed, to spare the SD card.
+        if self.clock.settings() != self.last_saved:
+            self.last_saved = self.clock.settings()
+            save_settings(self.settings_path, self.last_saved)
+
+    def run(self):
+        while self.running:
+            for event in pygame.event.get():
+                self.handle(event)
+            self.update()
+            # Sleep keeps CPU use near zero; wake more often mid-drag so
+            # scrolling stays smooth.
+            time.sleep(0.016 if self.press else 0.05)
 
 
 def main():
@@ -421,99 +663,7 @@ def main():
                   h24=pick(args.h24, "h24", False),
                   seconds=pick(args.seconds, "seconds", True),
                   theme=pick(None, "theme", DEFAULT_THEME))
-    last_saved = clock.settings()
-
-    menu = Menu(screen)
-
-    # "clock", "menu" or "off" (whole screen black).
-    mode = "clock"
-    dirty = True  # force a redraw on the next pass
-    last_drawn = None
-    # Time of the previous tap, for spotting double-taps on the clock.
-    last_tap = None
-    last_menu_activity = 0.0
-    running = True
-    while running:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                running = False
-            elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_q:
-                    running = False
-                elif event.key == pygame.K_ESCAPE:
-                    if mode == "clock":
-                        running = False
-                    else:
-                        mode = "clock"
-                elif mode == "off":
-                    mode = "clock"  # any other key wakes the screen
-                elif event.key == pygame.K_m:
-                    mode = "clock" if mode == "menu" else "menu"
-                    last_menu_activity = time.monotonic()
-                elif event.key == pygame.K_o:
-                    mode = "off"
-                elif event.key == pygame.K_t:
-                    clock.toggle_24h()
-                elif event.key == pygame.K_s:
-                    clock.toggle_seconds()
-                elif event.key == pygame.K_n:
-                    clock.toggle_night()
-                dirty = True
-            elif event.type == pygame.FINGERDOWN or (
-                    # SDL also sends a mouse click for every touch; skip those
-                    # so one tap isn't counted twice.
-                    event.type == pygame.MOUSEBUTTONDOWN and not getattr(event, "touch", False)):
-                t = time.monotonic()
-                if mode == "menu":
-                    last_menu_activity = t
-                    action = menu.hit(tap_position(event, screen))
-                    if action is None:
-                        continue
-                    if action[0] == "close":
-                        mode = "clock"
-                    elif action[0] == "h24":
-                        clock.toggle_24h()
-                    elif action[0] == "theme":
-                        clock.set_theme(action[1])
-                    elif action[0] == "off":
-                        mode = "off"
-                        last_tap = None
-                    dirty = True
-                elif last_tap is not None and t - last_tap <= DOUBLE_TAP_SECONDS:
-                    # Double-tap: the clock opens the menu, off mode wakes up.
-                    last_tap = None
-                    mode = "menu" if mode == "clock" else "clock"
-                    last_menu_activity = t
-                    dirty = True
-                else:
-                    last_tap = t  # a single tap on its own does nothing
-
-        if mode == "menu" and time.monotonic() - last_menu_activity > MENU_TIMEOUT_SECONDS:
-            mode = "clock"
-            dirty = True
-
-        if mode == "clock":
-            now = datetime.now()
-            stamp = now.replace(microsecond=0)
-            if dirty or stamp != last_drawn:
-                clock.draw(now)
-                last_drawn = stamp
-        elif dirty:
-            if mode == "menu":
-                menu.draw(clock)
-            else:
-                screen.fill((0, 0, 0))
-                pygame.display.flip()
-        dirty = False
-
-        # Save only when something actually changed, to spare the SD card.
-        if clock.settings() != last_saved:
-            last_saved = clock.settings()
-            save_settings(args.settings, last_saved)
-
-        # Only redraw when something changes; sleep keeps CPU use near zero.
-        time.sleep(0.05)
-
+    App(screen, clock, args.settings).run()
     pygame.quit()
 
 
