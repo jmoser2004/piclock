@@ -17,6 +17,7 @@ Settings (12/24h, seconds, colour scheme) are saved to
 
 import argparse
 import json
+import math
 import os
 import time
 from datetime import datetime
@@ -289,7 +290,9 @@ class Menu:
         y = self.panel.y + pad
         self.radius = max(6, h // 40)
 
-        # Clock behind the panel, dimmed. Rebuilt when the time or a setting changes.
+        # Everything except the theme cards: the dimmed clock behind the panel
+        # plus the panel's fixed contents. Rebuilt only when the time or a
+        # setting changes, so scrolling frames just blit it and redraw the cards.
         self.backdrop = pygame.Surface((w, h))
         self.backdrop_key = None
         self.dim = pygame.Surface((w, h))
@@ -345,7 +348,11 @@ class Menu:
         self.card_w = card_w
         content_w = len(self.cards) * card_w + (len(self.cards) - 1) * self.card_gap
         self.max_scroll = max(0, content_w - inner_w)
-        self.scroll = 0
+        # Scroll position is a float so slow drags and easing move smoothly
+        # instead of in whole-pixel jumps.
+        self.scroll = 0.0
+        self.velocity = 0.0  # px/s while coasting after a flick
+        self.target = None   # where an eased scroll (wheel, reveal) is heading
         # A press that moves further than this sideways is a drag, not a tap.
         self.drag_threshold = max(8, w // 80)
         # Soft fades at the row's edges when there's more to scroll to.
@@ -359,23 +366,68 @@ class Menu:
 
         self.off_rect = pygame.Rect(x, y, inner_w, off_h)
 
+    # Kinetic scrolling: how fast a flick slows down (per second, exponential),
+    # the speed below which it stops, and how quickly eased scrolls settle.
+    FRICTION = 4.0
+    MIN_VELOCITY = 30.0
+    EASE_RATE = 14.0
+
+    def clamp(self, value):
+        return max(0.0, min(float(self.max_scroll), value))
+
+    def stop(self):
+        """Cancel any coasting or eased scroll (e.g. a finger touched down)."""
+        self.velocity = 0.0
+        self.target = None
+
     def set_scroll(self, value):
-        self.scroll = max(0, min(self.max_scroll, int(value)))
+        self.scroll = self.clamp(value)
+
+    def scroll_to(self, value, animate=True):
+        if animate:
+            self.velocity = 0.0
+            self.target = self.clamp(value)
+        else:
+            self.stop()
+            self.set_scroll(value)
 
     def scroll_by(self, dx):
-        self.set_scroll(self.scroll + dx)
+        base = self.target if self.target is not None else self.scroll
+        self.scroll_to(base + dx)
 
-    def reveal(self, theme_name):
+    def fling(self, velocity):
+        self.target = None
+        self.velocity = velocity if abs(velocity) >= self.MIN_VELOCITY else 0.0
+
+    @property
+    def animating(self):
+        return self.velocity != 0.0 or self.target is not None
+
+    def step(self, dt):
+        """Advance coasting/easing by `dt` seconds."""
+        if self.velocity:
+            self.set_scroll(self.scroll + self.velocity * dt)
+            self.velocity *= math.exp(-self.FRICTION * dt)
+            if (abs(self.velocity) < self.MIN_VELOCITY
+                    or self.scroll in (0.0, float(self.max_scroll))):
+                self.velocity = 0.0
+        elif self.target is not None:
+            self.scroll += (self.target - self.scroll) * (1 - math.exp(-self.EASE_RATE * dt))
+            if abs(self.target - self.scroll) < 0.5:
+                self.scroll = self.target
+                self.target = None
+
+    def reveal(self, theme_name, animate=True):
         """Scroll just far enough that `theme_name`'s card is fully visible."""
         for name, offset, _ in self.cards:
             if name == theme_name:
                 if offset < self.scroll:
-                    self.set_scroll(offset)
+                    self.scroll_to(offset, animate)
                 elif offset + self.card_w > self.scroll + self.carousel.width:
-                    self.set_scroll(offset + self.card_w - self.carousel.width)
+                    self.scroll_to(offset + self.card_w - self.carousel.width, animate)
 
     def card_rect(self, offset):
-        return pygame.Rect(self.carousel.x + offset - self.scroll, self.carousel.y,
+        return pygame.Rect(self.carousel.x + offset - round(self.scroll), self.carousel.y,
                            self.card_w, self.carousel.height)
 
     def hit(self, pos):
@@ -402,11 +454,32 @@ class Menu:
         key = (stamp, tuple(sorted(clock.settings().items())))
         if key != self.backdrop_key:
             clock.draw(now)
+            s.blit(self.dim, (0, 0))
+            self.draw_static(clock)
             self.backdrop.blit(s, (0, 0))
-            self.backdrop.blit(self.dim, (0, 0))
             self.backdrop_key = key
-        s.blit(self.backdrop, (0, 0))
+        else:
+            s.blit(self.backdrop, (0, 0))
 
+        s.set_clip(self.carousel)
+        for name, offset, card in self.cards:
+            rect = self.card_rect(offset)
+            if not rect.colliderect(self.carousel):
+                continue
+            s.blit(card, rect)
+            if name == clock.theme_name:
+                pygame.draw.rect(s, self.ACCENT, rect, max(3, rect.width // 35))
+            else:
+                pygame.draw.rect(s, self.SWITCH_OFF, rect, 1)
+        if self.scroll > 0.5:
+            s.blit(self.fade_left, self.carousel.topleft)
+        if self.scroll < self.max_scroll - 0.5:
+            s.blit(self.fade_right, self.fade_right.get_rect(topright=self.carousel.topright))
+        s.set_clip(None)
+
+    def draw_static(self, clock):
+        """Draw the panel and everything on it except the theme cards."""
+        s = self.screen
         pygame.draw.rect(s, self.PANEL_BG, self.panel, border_radius=self.radius * 2)
         pygame.draw.rect(s, self.PANEL_EDGE, self.panel, 1, border_radius=self.radius * 2)
 
@@ -435,21 +508,6 @@ class Menu:
 
         self.draw_text(self.label_font, "Colour scheme", self.MUTED,
                        topleft=self.scheme_label_pos)
-        s.set_clip(self.carousel)
-        for name, offset, card in self.cards:
-            rect = self.card_rect(offset)
-            if not rect.colliderect(self.carousel):
-                continue
-            s.blit(card, rect)
-            if name == clock.theme_name:
-                pygame.draw.rect(s, self.ACCENT, rect, max(3, rect.width // 35))
-            else:
-                pygame.draw.rect(s, self.SWITCH_OFF, rect, 1)
-        if self.scroll > 0:
-            s.blit(self.fade_left, self.carousel.topleft)
-        if self.scroll < self.max_scroll:
-            s.blit(self.fade_right, self.fade_right.get_rect(topright=self.carousel.topright))
-        s.set_clip(None)
 
         pygame.draw.rect(s, self.OFF_BUTTON, self.off_rect, border_radius=self.radius)
         self.draw_text(self.body_font, "Turn screen off", self.TEXT,
@@ -492,6 +550,7 @@ class App:
         # The finger/mouse currently pressed in the menu, if any.
         self.press = None
         self.last_menu_activity = 0.0
+        self.last_frame = time.monotonic()
         self.running = True
 
     def set_mode(self, mode):
@@ -501,7 +560,7 @@ class App:
         self.dirty = True
         if mode == "menu":
             self.last_menu_activity = time.monotonic()
-            self.menu.reveal(self.clock.theme_name)
+            self.menu.reveal(self.clock.theme_name, animate=False)
 
     def is_double_tap(self, t):
         """Record a tap at time `t`; True if it completes a double-tap."""
@@ -550,8 +609,14 @@ class App:
                 if self.is_double_tap(t):
                     self.set_mode("clock")
             elif self.press is None:
+                in_carousel = menu.carousel.collidepoint(pos)
+                # Touching a coasting row catches it; that touch is never a tap.
+                caught = in_carousel and menu.animating
+                if in_carousel:
+                    menu.stop()
                 self.press = {"id": pid, "pos": pos, "scroll": menu.scroll, "drag": False,
-                              "in_carousel": menu.carousel.collidepoint(pos)}
+                              "caught": caught, "in_carousel": in_carousel,
+                              "samples": [(t, pos[0])]}
             return
 
         press = self.press
@@ -559,16 +624,29 @@ class App:
             return
         if kind == "move":
             dx = pos[0] - press["pos"][0]
-            if press["in_carousel"] and (press["drag"] or abs(dx) > menu.drag_threshold):
+            if not press["in_carousel"]:
+                return
+            if not press["drag"] and abs(dx) > menu.drag_threshold:
+                # Start dragging from here so the row doesn't jump by the
+                # threshold distance.
                 press["drag"] = True
-                menu.set_scroll(press["scroll"] - dx)
+                press["origin"] = pos[0]
+                press["scroll"] = menu.scroll
+            if press["drag"]:
+                menu.set_scroll(press["scroll"] - (pos[0] - press["origin"]))
+                self.record_sample(press, t, pos[0])
                 self.dirty = True
         elif kind == "up":
             self.press = None
+            if press["drag"]:
+                self.record_sample(press, t, pos[0])
+                menu.fling(-self.drag_velocity(press, t))
+                self.dirty = True
+                return
+            if press["caught"]:
+                return
             # A tap acts on release, and only if it wasn't a drag and the
             # finger is still on the thing it pressed.
-            if press["drag"]:
-                return
             action = menu.hit(press["pos"])
             if action is None or action != menu.hit(pos):
                 return
@@ -582,6 +660,30 @@ class App:
             elif action[0] == "off":
                 self.set_mode("off")
             self.dirty = True
+
+    # Flick speed is measured over the last part of the drag only.
+    VELOCITY_WINDOW = 0.1
+
+    def record_sample(self, press, t, x):
+        samples = press["samples"]
+        # Events arrive in batches, so several can share a timestamp; keep
+        # only the latest position for each.
+        if samples and samples[-1][0] == t:
+            samples[-1] = (t, x)
+        else:
+            samples.append((t, x))
+        while len(samples) > 2 and t - samples[1][0] > self.VELOCITY_WINDOW:
+            samples.pop(0)
+
+    def drag_velocity(self, press, t):
+        """Finger speed in px/s at release (0 if it paused before lifting)."""
+        samples = [s for s in press["samples"] if t - s[0] <= self.VELOCITY_WINDOW * 1.5]
+        if len(samples) < 2:
+            return 0.0
+        (t0, x0), (t1, x1) = samples[0], samples[-1]
+        if t1 - t0 <= 0:
+            return 0.0
+        return (x1 - x0) / (t1 - t0)
 
     def handle(self, event):
         if event.type == pygame.QUIT:
@@ -598,6 +700,14 @@ class App:
                 self.handle_pointer(*p)
 
     def update(self):
+        t = time.monotonic()
+        dt = min(t - self.last_frame, 0.1)
+        self.last_frame = t
+        if self.mode == "menu" and self.menu.animating:
+            self.menu.step(dt)
+            self.last_menu_activity = t
+            self.dirty = True
+
         if (self.mode == "menu" and self.press is None
                 and time.monotonic() - self.last_menu_activity > MENU_TIMEOUT_SECONDS):
             self.set_mode("clock")
@@ -629,9 +739,10 @@ class App:
             for event in pygame.event.get():
                 self.handle(event)
             self.update()
-            # Sleep keeps CPU use near zero; wake more often mid-drag so
-            # scrolling stays smooth.
-            time.sleep(0.016 if self.press else 0.05)
+            # Sleep keeps CPU use near zero; wake more often mid-drag or
+            # while the row is coasting so scrolling stays smooth.
+            busy = self.press or (self.mode == "menu" and self.menu.animating)
+            time.sleep(0.008 if busy else 0.05)
 
 
 def main():
