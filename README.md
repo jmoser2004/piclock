@@ -13,7 +13,7 @@ sudo apt install python3-pygame
 ## Run
 
 ```bash
-python3 piclock.py              # fullscreen, 12-hour, with seconds
+python3 piclock.py              # fullscreen, using your saved settings
 python3 piclock.py --24h        # 24-hour mode
 python3 piclock.py --no-seconds
 python3 piclock.py --windowed   # 800x480 window, handy for testing on a desktop
@@ -27,12 +27,31 @@ SDL_VIDEODRIVER=kmsdrm python3 piclock.py
 
 ## Controls
 
+Double-tap the screen to open the settings menu. A single tap does nothing.
+The menu has:
+
+- a **24-hour clock** switch
+- a **colour scheme** picker with a preview of each theme (Sunset, Ocean, Forest, Mono, Night)
+- a **Turn screen off** button that turns the whole screen black. Double-tap to wake it.
+
+Tap **Done** to close the menu. It also closes on its own after 30 seconds without a tap.
+
 | Key        | Action                 |
 |------------|------------------------|
-| Esc / q    | Quit                   |
-| t / tap    | Toggle 12/24-hour time |
-| n / double-tap | Toggle night colour scheme |
+| Esc        | Close the menu / wake the screen, otherwise quit |
+| q          | Quit                   |
+| m          | Open/close the settings menu |
+| t          | Toggle 12/24-hour time |
+| n          | Toggle night colour scheme |
+| o          | Turn the screen off (any key except q wakes it) |
 | s          | Toggle seconds         |
+
+## Saved settings
+
+The 12/24-hour setting, seconds on/off and the colour scheme are saved to
+`~/.config/piclock/settings.json` whenever they change, and restored the next
+time PiClock starts. `--24h` and `--no-seconds` override the saved values
+when given. Use `--settings PATH` to keep the file somewhere else.
 
 ## Start on boot (systemd)
 
